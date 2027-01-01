@@ -279,7 +279,7 @@ function sheet(...k){const d=$('#dlg');d.replaceChildren(...k);d.showModal()}
 const shut=()=>$('#dlg').close();
 const btn=(t,f,c='btn')=>el('button',{type:'button',class:c,onclick:f},t);
 function askCat(done){const n=el('input',{type:'text',placeholder:'Name','aria-label':'Category name'}),k=el('select',{},el('option',{value:''},'Want'),el('option',{value:'1'},'Need'));
-  sheet(el('h2',{},'New category'),el('label',{},'Name',n),el('label',{},'Kind',k),el('p',{class:'dim'},'Needs are left out when I look for pointless spending.'),el('div',{class:'chips',style:'margin-top:14px'},btn('Add',()=>{if(!n.value.trim())return n.focus();const c=newCat(n.value,k.value);shut();done(c);save();render()},'sel'),btn('Cancel',shut)));n.focus()}
+  sheet(el('h2',{},'New category'),el('label',{},'Name',n),el('label',{},'Kind',k),el('div',{class:'chips',style:'margin-top:14px'},btn('Add',()=>{if(!n.value.trim())return n.focus();const c=newCat(n.value,k.value);shut();done(c);save();render()},'sel'),btn('Cancel',shut)));n.focus()}
 function edit(i){
   const a=el('input',{type:'number',step:'any',value:i.amt}),n=el('input',{type:'text',value:i.note}),d=el('input',{type:'date',value:i.d,max:today()}),c=el('select',{},el('option',{value:''},'Unsorted'),...S.cats.map(x=>el('option',{value:x.id,selected:x.id===i.cat},x.name))),w=el('select',{},...[['','Not marked'],['1','Worth it'],['0','Not worth it']].map(([v,t])=>el('option',{value:v,selected:v===(i.worth==null?'':i.worth?'1':'0')},t)));
   sheet(el('label',{},'Amount',a),el('label',{},'What',n),el('label',{},'Category',c),el('label',{},'Date',d),el('label',{},'Verdict',w),el('div',{class:'chips',style:'margin-top:14px'},
@@ -289,7 +289,6 @@ function editCat(c){const n=el('input',{type:'text',value:c.name}),k=el('select'
 const row=i=>el('button',{class:'row',type:'button',onclick:()=>edit(i)},el('span',{},i.note||'No note',el('div',{class:'dim'},(cat(i.cat)?.name||'Unsorted')+(i.worth===false?', not worth it':''))),el('b',{},rs(i.amt)));
 function drawLog(){
   const out=[];
-  if(!S.chat.length)out.push(el('div',{class:'bot'},HELP));
   S.chat.forEach((m,k)=>{out.push(el('div',{class:m.who},m.text));
     const l=(m.ids||[]).map(id=>S.items.find(i=>i.id===id)).filter(Boolean);l.forEach(i=>out.push(row(i)));
     if(k!==S.chat.length-1)return;
@@ -308,7 +307,7 @@ function drawEntries(){
 }
 function drawReview(){
   const f=flags(),t=today(),p=period(),l=between(p[0],t),out=[el('h2',{},'Looks pointless')];
-  if(!f.length)out.push(el('p',{class:'dim'},'Nothing yet. I flag wants you buy four or more times in 30 days, and anything you mostly mark not worth it.'));
+  if(!f.length)out.push(el('p',{class:'dim'},'Nothing yet.'));
   const cv=coverage();if(S.items.length&&cv.n>=7&&cv.k<cv.n*.7)out.push(el('p',{class:'dim'},`You logged ${cv.k} of the last ${cv.n} days, so real spending is higher than this.`));
   f.forEach(x=>{const mark=v=>()=>{S.items.forEach(i=>{if(x.ids.includes(i.id)&&i.worth==null)i.worth=v});save();render()};
     out.push(el('div',{class:'flag'},el('strong',{},x.name),el('div',{class:'dim'},x.level),el('p',{},x.why),x.bad+x.ok<x.ids.length&&el('div',{class:'chips'},btn('Pointless',mark(false),''),btn('Worth it',mark(true),''))))});
@@ -320,9 +319,9 @@ function drawReview(){
 }
 function drawSetup(){
   $('#setup').replaceChildren(el('h2',{},'Money'),el('label',{},'Keep aside each time',el('input',{type:'number',inputMode:'decimal',min:0,value:S.set.keep||'',placeholder:'0',onchange:e=>{S.set.keep=Math.max(0,+e.target.value||0);save();head()}})),
-    el('p',{class:'dim'},`${pot()?rs(pot())+' kept so far. ':''}Every time you log money in, this much is hidden from what you can spend. ${payDays().length>2?`Money usually comes every ${usualGap()} days.`:'I assume money comes weekly until I have seen it arrive three times.'}`),
+    pot()?el('p',{class:'dim'},rs(pot())+' kept so far'):'',
     el('h2',{},'Categories'),...S.cats.map(c=>el('button',{class:'row',type:'button',onclick:()=>editCat(c)},c.name,el('b',{class:'dim'},(c.need?'Need':'Want')+(c.limit?`, ${rs(c.limit)} a week`:'')))),el('div',{class:'chips',style:'margin-top:8px'},btn('+ New category',()=>askCat(()=>{}),'')),
-    el('h2',{},'Backup'),el('p',{class:'dim'},'Everything lives only on this phone. '+(S.backup?'Last backup: '+nice(S.backup)+'.':'No backup yet.')),
+    el('h2',{},'Backup'),el('p',{class:'dim'},S.backup?'Last backup: '+nice(S.backup):'No backup yet'),
     el('div',{class:'chips',style:'margin-top:8px'},btn('Save backup',()=>out('spend-backup-'+today()+'.json',JSON.stringify(S),'application/json',true),'sel'),btn('Restore',restore,''),btn('Export CSV',()=>out('spend-'+today()+'.csv',csv(),'text/csv'),'')));
 }
 const csv=()=>'date,item,category,amount,verdict\n'+[...S.items].sort((a,b)=>a.d<b.d?-1:1).map(i=>[i.d,i.note,cat(i.cat)?.name||'',i.amt,i.worth==null?'':i.worth?'worth it':'not worth it'].map(v=>{v=String(v);if(typeof v==='string'&&/^[=+@]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'}).join(',')).join('\n');
