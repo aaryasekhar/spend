@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Spend</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Spend">
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon.png">
+<style>
+:root{--bg:#fff;--fg:#111;--dim:#6b6b6b;--line:#dcdcdc;--warn:#b3260e;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0e0e0e;--fg:#f1f1f1;--dim:#999;--line:#2c2c2c;--warn:#ff7a5c}}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--fg);font:16px/1.4 -apple-system,system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit;background:none;border:0;border-radius:0}
+button{cursor:pointer;min-height:40px}
+#app{height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{padding:16px 20px 12px;border-bottom:1px solid var(--line)}
+#big{font-size:min(24vw,104px);line-height:1;font-weight:600;letter-spacing:-.05em;font-variant-numeric:tabular-nums;white-space:nowrap}
+#big.long{font-size:min(16vw,76px)}#big.neg{color:var(--warn)}
+.dim{color:var(--dim);font-size:13px}
+main{flex:1;overflow-y:auto;padding:16px 20px;-webkit-overflow-scrolling:touch}
+section{display:none}section.on{display:block}
+.me{margin:18px 0 6px;color:var(--dim)}.bot{margin:6px 0 10px;white-space:pre-line}
+.row{display:flex;gap:12px;padding:10px 0;border-top:1px solid var(--line);width:100%;text-align:left;align-items:baseline}
+.row b{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 12px;align-items:center}
+.chips button,.btn{border:1px solid var(--fg);padding:6px 14px}
+.chips button.sel,.btn.main{background:var(--fg);color:var(--bg)}
+h2{font-size:16px;font-weight:600;margin:22px 0 8px}h2:first-child{margin-top:0}
+label{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:6px 0}
+label input,label select{width:52%;text-align:right;padding:8px 0;min-height:40px}
+.flag{border-top:1px solid var(--line);padding:12px 0}.flag p{margin:2px 0 8px}
+form#say{display:none;border-top:1px solid var(--line);padding:8px 20px;gap:8px}form#say.on{display:flex}
+#msg{flex:1;min-width:0;padding:10px 0;outline:none}
+nav{display:flex;border-top:1px solid var(--line)}nav button{flex:1;padding:12px 0;font-size:14px;color:var(--dim)}nav button.on{color:var(--fg);font-weight:600}
+dialog{margin:auto;width:min(92vw,420px);border:1px solid var(--fg);background:var(--bg);color:var(--fg);padding:20px}
+dialog::backdrop{background:#0008}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+</style></head><body><div id="app">
+<header><div class="dim" id="cap"></div><div id="big"></div><div class="dim" id="sub"></div></header>
+<main><section id="log"></section><section id="entries"></section><section id="review"></section><section id="setup"></section></main>
+<form id="say"><input id="msg" autocomplete="off" enterkeyhint="send" aria-label="Message" placeholder="chai 20, auto 150"><button class="btn main">Send</button></form>
+<nav></nav></div><dialog id="dlg"></dialog>
+<script>
+'use strict';
+const KEY='spend.v1',$=s=>document.querySelector(s);
+const fresh=()=>({v:1,set:{keep:0},cats:[],items:[],inn:[],base:null,learn:{},none:{},chat:[],backup:null});
+let S=load(),tab='log',saveFailed=false;
+function load(){try{return Object.assign(fresh(),JSON.parse(localStorage.getItem(KEY))||{})}catch(e){return fresh()}}
+function save(){S.chat=S.chat.slice(-60);try{localStorage.setItem(KEY,JSON.stringify(S));saveFailed=false}catch(e){saveFailed=true}}
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const from=s=>{const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)};
+const add=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const today=()=>iso(new Date()),ago=n=>iso(add(new Date(),-n));
+const rs=n=>(n<0?'−':'')+'₹'+Math.abs(Math.round(n*100)/100).toLocaleString('en-IN');
+const sum=a=>a.reduce((t,i)=>t+i.amt,0);
+const between=(a,b)=>S.items.filter(i=>i.d>=a&&i.d<=b);
+const cat=id=>S.cats.find(c=>c.id===id);
+const el=(t,o={},...k)=>{const e=document.createElement(t);for(const p in o)p==='class'?e.className=o[p]:p.startsWith('on')?e[p]=o[p]:p in e?e[p]=o[p]:e.setAttribute(p,o[p]);e.append(...k.filter(x=>x!=null&&x!==false));return e};
+const nice=d=>d===today()?'Today':d===ago(1)?'Yesterday':from(d).toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'});
+
+const lc=d=>nice(d).replace(/^(Today|Yesterday)$/,x=>x.toLowerCase());
+/* ---- budget ----
+Money arrives in irregular bits. What's in hand is spread over the days until the next bit is likely. */
+function period(now=new Date()){const y=now.getFullYear(),m=now.getMonth();return[iso(new Date(y,m,1)),iso(new Date(y,m+1,0))]}
+const counts=x=>S.base&&(x.d>S.base.d||x.d===S.base.d&&(x.at||0)>S.base.at);
+const inHand=()=>S.base?S.base.amt+S.inn.filter(counts).reduce((t,x)=>t+x.amt-x.kept,0)-sum(S.items.filter(counts)):null;
+const pot=()=>S.inn.reduce((t,x)=>t+x.kept,0);
+const payDays=()=>[...new Set(S.inn.map(x=>x.d))].sort();
+function usualGap(){const p=payDays().slice(-9),g=p.slice(1).map((d,k)=>gap(p[k],d)).sort((a,b)=>a-b);return g.length<2?7:Math.min(14,Math.max(1,Math.ceil((g[(g.length-1)>>1]+g[g.length>>1])/2)))}
+function budget(){
+  const t=today(),spent=sum(between(t,t)),hand=inHand();if(hand===null)return{spent,left:null};
+  const p=payDays(),last=p.length&&p[p.length-1]>S.base.d?p[p.length-1]:S.base.d;
+  const due=usualGap()-gap(last,t),late=due<0,days=Math.max(2,due); // never treat it all as today's money
+  const spentNow=sum(S.items.filter(i=>i.d===t&&counts(i)));
+  return{spent,left:Math.floor((hand+spentNow)/days)-spentNow,hand,days,late}}
+const lasts=b=>`${rs(b.hand)} to last ${b.days} ${b.days===1?'day':'days'}`+(b.late?', money is late':'');
+function moneyIn(amt,d,note){const at=Date.now();if(!S.base)S.base={amt:0,d,at:0};const x={id:uid(),amt,kept:Math.min(S.set.keep||0,amt),d,note,at};S.inn.push(x);return x}
+const isIn=g=>/\b(pocket money|allowance|received|salary|stipend|credited|got paid|gave me|sent me|money in|transferred me)\b/i.test(g)&&!/\b(spent|bought|i paid|out of|from (my )?(pocket money|allowance))\b/i.test(g)||/^\s*(i )?(got|get) (₹|rs\.? ?)?\d[\d.]*k?( ?(rs|rupees|bucks))?( from .+)?\s*$/i.test(pullDate(g)[0]);
+
+/* ---- reading a message ---- */
+const DAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'],MON=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+function pullDate(s){
+  let d=null;const now=new Date(),M='(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
+  const md=(day,m)=>{const x=new Date(now.getFullYear(),MON.indexOf(m.slice(0,3).toLowerCase()),+day);if(x>now)x.setFullYear(x.getFullYear()-1);return iso(x)};
+  const go=(re,f)=>{if(d)return;const m=s.match(re);if(m){d=f(m);s=s.replace(m[0],' ')}};
+  go(/\bday before yesterday\b/i,()=>ago(2));go(/\b(yesterday|last night)\b/i,()=>ago(1));go(/\b(today|tonight|this morning)\b/i,today);
+  go(/\b(\d+) days? ago\b/i,m=>ago(+m[1]));
+  go(new RegExp('\\b(?:on )?(\\d{1,2})(?:st|nd|rd|th)? '+M+'\\b','i'),m=>md(m[1],m[2]));
+  go(new RegExp('\\b(?:on )?'+M+' (\\d{1,2})(?:st|nd|rd|th)?\\b(?! *(rs|/-))','i'),m=>md(m[2],m[1]));
+  go(/\b(?:on |last )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i,m=>ago((now.getDay()-DAYS.indexOf(m[1].toLowerCase())+7)%7||7));
+  return[s,d];
+}
+const NUM=/(?:₹|\brs\.?|\binr)?\s*(?<![\w.])(\d+(?:\.\d+)?)(k)?\s*(?:\/-|rs\b\.?|rupees?\b|bucks\b|inr\b)?(?![\w])/gi;
+const FILL=/^(i|i've|we|also|then|and|spent|spend|paid|pay|bought|got|had|took|a|an|the|my|on|for|to|of|was|is|cost|costs|about|around|some|at|in|rs|rupees|with|by|it|another|=|-|:)$/i;
+function clean(s){let w=s.replace(/[₹"()!?]/g,' ').replace(/[.]+(\s|$)/g,' ').trim().split(/\s+/).filter(Boolean);
+  while(w.length&&FILL.test(w[0]))w.shift();while(w.length&&FILL.test(w[w.length-1]))w.pop();return w.join(' ')}
+function amounts(seg){
+  let m=[...seg.matchAll(NUM)].map(x=>({i:x.index,e:x.index+x[0].length,n:+x[1]*(x[2]?1000:1),cur:/₹|rs|inr|rupee|bucks|\/-/i.test(x[0])}));
+  if(m.length>1)m=m.filter((x,k)=>x.cur||x.n>=10||!(/^\s*(x\s|[a-z])/i.test(seg.slice(x.e))||/\bx\s*$/i.test(seg.slice(0,x.i)))||m.every(y=>y.n<10));
+  return m;
+}
+function parse(text){
+  let s=text.replace(/\d{1,3}(,\d{2,3})*,\d{3}(?!\d)/g,x=>x.replace(/,/g,'')).replace(/₹\s+/g,'₹')
+    .replace(/\b(at )?\d{1,2}(:\d{2})? ?(am|pm)\b/gi,' ').replace(/\bat \d{1,2}:\d{2}\b/gi,' ');
+  const raw=s.split(/(\s*[,;\n+&]\s*|\.\s+|\s+and\s+|\s+then\s+)/i),segs=[];let carry='';
+  for(let k=0;k<raw.length;k+=2){
+    let t=raw[k],sep=k?raw[k-1]:'';if(!t.trim())continue;
+    const bare=pullDate(t)[0],has=amounts(bare).length;
+    if(has){segs.push(carry+t);carry=''}
+    else if(!carry&&segs.length&&/and|&|\+/i.test(sep)&&/^\D{0,14}\d/.test(segs[segs.length-1])&&!/^[a-z]+ \d+\S*$/i.test(segs[segs.length-1].trim()))segs[segs.length-1]+=' and '+t;
+    else carry+=t+(/and|&/i.test(raw[k+1]||'')?' and ':' ');
+  }
+  if(carry&&segs.length)segs[segs.length-1]+=' '+carry;
+  const out=[],dates=[];let cur=null;
+  for(const g of segs){
+    const[t,d]=pullDate(g);if(d){cur=d;dates.push(d)}
+    const m=amounts(t);if(!m.length)continue;
+    const lead=clean(t.slice(0,m[0].i));
+    m.forEach((x,k)=>{
+      let note;
+      if(m.length===1)note=clean(t.slice(0,x.i)+' '+t.slice(x.e));
+      else if(lead)note=clean(t.slice(k?m[k-1].e:0,x.i)+(k===m.length-1?' '+t.slice(x.e):''));
+      else note=clean(t.slice(x.e,k<m.length-1?m[k+1].i:undefined));
+      const back=/\b(refund(ed)?|cashback|returned)\b/i.test(note);
+      if(x.n>0)out.push({amt:back?-x.n:x.n,note,d:cur});
+    });
+  }
+  const one=new Set(dates).size===1?dates[0]:null;
+  out.forEach(o=>o.d=one||o.d||today());return out;
+}
+
+/* ---- categories, learned from your choices ---- */
+const toks=n=>n.toLowerCase().split(/[^\p{L}\p{M}\d]+/u).filter(w=>w.length>1&&!FILL.test(w));
+const stem=w=>w.length>3?w.replace(/s$/,''):w;
+function guess(note){
+  const score={},n=note.toLowerCase(),t=toks(note).map(stem);
+  for(const c of S.cats){if(toks(c.name).map(stem).some(w=>t.includes(w)))score[c.id]=5}
+  for(const k of['='+n,...t]){const h=S.learn[k];if(h)for(const c in h)score[c]=(score[c]||0)+h[c]*(k[0]==='='?10:1)}
+  const r=Object.entries(score).filter(([c])=>cat(c)).sort((a,b)=>b[1]-a[1]);
+  return r.length&&(r.length<2||r[0][1]>r[1][1])?r[0][0]:null;
+}
+function teach(note,id){if(!note)return;for(const k of['='+note.toLowerCase(),...toks(note).map(stem)]){const h=S.learn[k]=S.learn[k]||{};h[id]=(h[id]||0)+1}}
+function setCat(it,id){it.cat=id;teach(it.note,id);S.items.forEach(x=>{if(!x.cat&&x.note)x.cat=guess(x.note)})}
+function newCat(name,need){name=name.trim();let c=S.cats.find(x=>x.name.toLowerCase()===name.toLowerCase());if(!c){c={id:uid(),name:name[0].toUpperCase()+name.slice(1),need:!!need};S.cats.push(c)}return c}
+
+/* ---- review ----
+Every rule states its own minimum evidence. Below it, the app stays quiet. */
+const DN=['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'];
+const gap=(a,b)=>Math.round((from(b)-from(a))/864e5);
+const firstDay=()=>S.items.reduce((m,i)=>i.d<m?i.d:m,today());
+const want=i=>i.amt>0&&!cat(i.cat)?.need;
+function near(a,b){ // one typo apart
+  if(a===b)return true;if(Math.min(a.length,b.length)<5||Math.abs(a.length-b.length)>1)return false;
+  let i=0;while(i<a.length&&a[i]===b[i])i++;return a.slice(i+1)===b.slice(i+1)||a.slice(i+1)===b.slice(i)||a.slice(i)===b.slice(i+1)}
+function groups(l){const g=[];
+  for(const i of l){const k=toks(i.note).map(stem).sort().join(' ')||'(no note)',h=g.find(x=>x.k===k||(x.cat===i.cat&&near(x.k,k)));h?h.l.push(i):g.push({k,cat:i.cat,l:[i]})}return g}
+function judge(name,l,total){
+  const bad=l.filter(i=>i.worth===false).length,ok=l.filter(i=>i.worth===true).length,t=sum(l);
+  const late=sum(l.filter(i=>i.d>ago(14))),early=t-late,old=gap(firstDay(),today())>=28,up=old&&early>0&&late>early*1.25&&late-early>=50,share=total?t/total:0;
+  const score=40*(bad+1)/(bad+ok+2)+25*Math.min(l.length/12,1)+20*Math.min(share/.2,1)+(up?15:0);
+  const days=Math.min(30,gap(firstDay(),today())+1),why=[];
+  if(bad+ok)why.push(`You marked ${bad} of ${bad+ok} not worth it.`);
+  why.push(`${l.length} ${l.length===1?'buy':'buys'}, ${rs(t)} in ${days===30?'30 days':days+(days===1?' day':' days')}${share>=.1?`, ${Math.round(share*100)}% of your wants`:''}.`);
+  if(up)why.push(`Up from ${rs(early)} to ${rs(late)} in the last two weeks.`);
+  if(days>=14&&l.length>=4)why.push(`About ${rs(Math.round(t/days*365/10)*10)} a year at this rate.`);
+  return{name,ids:l.map(i=>i.id),t,bad,ok,score,level:bad+ok>=3&&score>=60?'Strong case':score>=45?'Likely':'Worth watching',why:why.join(' ')}}
+function flags(){
+  const l=between(ago(29),today()).filter(want),total=sum(l),out=[],hit=new Set();
+  const keep=(n,b,o)=>b>o||(n>=4&&o<n/2&&o<=b+1);
+  for(const g of groups(l)){const x=judge(g.l[g.l.length-1].note||'No note',g.l,total);if(keep(g.l.length,x.bad,x.ok)){out.push(x);hit.add(g.cat)}}
+  for(const c of S.cats){if(c.need||hit.has(c.id))continue;const m=l.filter(i=>i.cat===c.id);if(m.length<4)continue;const x=judge(c.name,m,total);if(keep(m.length,x.bad,x.ok))out.push(x)} // beer + wine + rum = one habit
+  return out.sort((a,b)=>b.score-a.score)}
+function coverage(){const n=Math.min(30,gap(firstDay(),today())+1);let k=0;for(let i=0;i<n;i++)if(S.none[ago(i)]||S.items.some(x=>x.d===ago(i)))k++;return{n,k}}
+function patterns(){
+  const f=firstDay(),span=Math.min(90,gap(f,today())+1),out=[];if(span<21)return out;
+  const all=between(ago(span-1),today()).filter(i=>i.amt>0),days=Array.from({length:span},(_,k)=>ago(k));
+  const wants=S.cats.filter(c=>!c.need),by={};S.cats.forEach(c=>{by[c.id]={};all.filter(i=>i.cat===c.id).forEach(i=>by[c.id][i.d]=(by[c.id][i.d]||0)+i.amt)});
+  const v=(c,d)=>by[c.id][d]||0,mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+  for(const a of wants){ // bought together
+    const on=days.filter(d=>v(a,d)>0),off=days.filter(d=>!v(a,d));if(on.length<5||off.length<7)continue;
+    for(const b of wants){if(a===b)continue;const both=on.filter(d=>v(b,d)>0).length,x=mean(on.map(d=>v(b,d))),y=mean(off.map(d=>v(b,d))),p1=both/on.length,p0=off.filter(d=>v(b,d)>0).length/off.length;
+      const p=(both+p0*off.length)/span,se=Math.sqrt(p*(1-p)*(1/on.length+1/off.length)),z=se?(p1-p0)/se:0,xs=on.map(d=>v(b,d)),ys=off.map(d=>v(b,d)),vr=q=>{const m=mean(q);return mean(q.map(n=>(n-m)**2))/q.length},t=(x-y)/(Math.sqrt(vr(xs)+vr(ys))||1);
+      if(both>=4&&x>=y*1.5&&x-y>=20&&(z>3.2||t>3.5&&ys.filter(Boolean).length>=3))out.push({s:(x-y)*on.length/span*30,t:`On days you buy ${a.name}, you spend ${rs(Math.round(x))} on ${b.name}. On other days, ${rs(Math.round(y))}.`,pair:[a.id,b.id].sort().join()})}}
+  for(const c of wants){ // day of the week
+    const ds=days.filter(d=>v(c,d)>0),tt=mean(days.map(d=>v(c,d)))*span;if(ds.length<8)continue;
+    for(let w=0;w<7;w++){const k=ds.filter(d=>from(d).getDay()===w),sh=k.reduce((x,d)=>x+v(c,d),0)/tt,q=k.length/ds.length,z=(q-1/7)/Math.sqrt(6/49/ds.length);
+      if(k.length>=4&&sh>=.3&&z>3.2)out.push({s:sh*tt/span*30,t:`${Math.round(sh*100)}% of your ${c.name} money goes on ${DN[w]}.`})}}
+  const pd=payDays();if(pd.length>=5){ // after money arrives
+    const near=[],rest=[];days.filter(d=>d>=pd[0]).forEach(d=>{const p=pd.filter(q=>q<=d).pop(),x=sum(all.filter(i=>i.d===d&&want(i)));(gap(p,d)<2?near:rest).push(x)});
+    const x=mean(near),y=mean(rest),vr=q=>{const m=mean(q);return mean(q.map(n=>(n-m)**2))/q.length},t=(x-y)/(Math.sqrt(vr(near)+vr(rest))||1);
+    if(near.length>=8&&rest.length>=8&&x>=y*1.4&&t>2.8)out.push({s:(x-y)*near.length/span*30,t:`In the two days after money arrives you spend ${rs(Math.round(x))} a day on wants. After that, ${rs(Math.round(y))}.`})}
+  if(span>=56)for(const c of wants){ // direction
+    const wk=k=>sum(between(ago(k*7+6),ago(k*7)).filter(i=>i.cat===c.id)),a=[0,1,2,3].map(wk),b=[4,5,6,7].map(wk),x=mean(a)*4,y=mean(b)*4,apart=Math.min(...a)>Math.max(...b)||Math.max(...a)<Math.min(...b);
+    const m4=q=>{const m=mean(q);return mean(q.map(n=>(n-m)**2))/3},tt=Math.abs(x-y)/4/(Math.sqrt(m4(a)+m4(b))||1);if(y>0&&apart&&tt>4&&Math.abs(x-y)>=Math.max(100,y*.25))out.push({s:Math.abs(x-y),t:`${c.name} is ${x>y?'up':'down'} from ${rs(y)} to ${rs(x)} over the last four weeks.`})}
+  const sm=between(ago(29),today()).filter(i=>want(i)&&i.amt<100);if(sm.length>=12)out.push({s:sum(sm),t:`${sm.length} buys under ₹100 came to ${rs(sum(sm))} in 30 days.`});
+  const seen=new Set();return out.sort((a,b)=>b.s-a.s).filter(p=>!p.pair||!seen.has(p.pair)&&seen.add(p.pair)).slice(0,5)}
+function forecast(){const b=budget();if(b.left===null||b.hand<=0)return null;const n=Math.min(14,gap(firstDay(),today())+1);if(n<5)return null;
+  const r=sum(between(ago(n-1),today()))/n;if(r<=0)return null;const k=Math.floor(b.hand/r);
+  return`At your usual ${rs(Math.round(r))} a day, ${rs(b.hand)} lasts ${k<1?'less than a day':k+(k===1?' day':' days')}. `+(b.late?'Money is already later than usual.':`Plan for ${b.days} days.`)}
+/* weekly limits run Monday to Sunday */
+const weekStart=()=>ago((new Date().getDay()+6)%7);
+const used=c=>sum(between(weekStart(),today()).filter(i=>i.cat===c.id));
+function limitLine(c){const l=c.limit-used(c);return l>=0?`${rs(l)} left for ${c.name} until Sunday.`:`${c.name} is ${rs(-l)} over this week's ${rs(c.limit)}.`}
+function rate30(l){const n=Math.min(30,gap(firstDay(),today())+1);return n<7?null:sum(l.filter(i=>i.d>ago(n)))/n*30}
+
+/* ---- conversation ---- */
+function range(s){const t=today(),p=period();
+  if(/yesterday/.test(s))return[ago(1),ago(1),'yesterday'];if(/today|tonight/.test(s))return[t,t,'today'];
+  if(/last week/.test(s))return[ago(13),ago(7),'in the 7 days before this week'];if(/week/.test(s))return[ago(6),t,'in the last 7 days'];
+  if(/last month/.test(s)){const q=period(add(from(p[0]),-1));return[q[0],q[1],'last month']}
+  if(/year/.test(s))return[ago(364),t,'in the last year'];if(/ever|all time|so far/.test(s)&&!/month/.test(s))return['0000','9999','in total'];
+  return[p[0],t,'this month']}
+function ask(text){
+  const s=text.toLowerCase(),b=budget();
+  const n=amounts(s);
+  const w=toks(s).map(stem),c=S.cats.find(c=>toks(c.name).map(stem).some(x=>w.includes(x)));
+  const named=()=>{if(c)return{name:c.name,l:S.items.filter(i=>i.cat===c.id)};const k=S.items.map(i=>toks(i.note).map(stem)).flat(),q=w.find(x=>k.includes(x));return q&&{name:q,l:S.items.filter(i=>toks(i.note).map(stem).includes(q))}};
+  if(/\b(cut|halve|half|stop|stopped|quit|reduce|drop)\b/.test(s)&&/\bif\b/.test(s)){
+    const x=named();if(!x)return'Name a category or an item, like "what if I cut cigarettes by half".';const m=rate30(x.l);if(m===null)return'I need a week of entries first.';
+    const pc=s.match(/(\d+) ?(%|percent)/),f=pc?Math.min(100,+pc[1])/100:/\b(half|halve)\b/.test(s)?.5:/\b(stop|stopped|quit|drop)\b/.test(s)?1:.25;
+    return`${x.name} runs at about ${rs(Math.round(m))} a month. ${f===1?'Stopping':'Cutting '+Math.round(f*100)+'%'} keeps ${rs(Math.round(m*f))} a month, ${rs(Math.round(m*f*12))} a year.`}
+  if(/\b(last time|days since|how long since|when did i last)\b/.test(s)){const x=named();if(!x||!x.l.length)return'I have nothing logged for that.';const d=x.l.reduce((m,i)=>i.d>m?i.d:m,''),g=gap(d,today());return g?`${g} ${g===1?'day':'days'} since ${x.name}. Last was ${lc(d)}.`:`${x.name}: today.`}
+  if(/\b(pattern|patterns|trigger|triggers|why do i|habit|habits)\b/.test(s)){const p=patterns();return p.length?p.map(x=>x.t).join('\n'):'No clear pattern yet. I need at least three weeks of entries.'}
+  if(/\blimits?\b/.test(s)){const l=S.cats.filter(x=>x.limit&&(!c||x===c));return l.length?l.map(limitLine).join('\n'):'No limit set. Type "limit cigarettes 300".'}
+  if(/^(can|could|should|may) (i|we)\b|\bafford\b/.test(s)){
+    if(b.left===null&&!(c&&c.limit&&n.length))return'Tell me what you have first, like "have 800".';
+    if(!n.length)return`You have ${rs(b.left)} left today and ${lasts(b)}.`;
+    const x=n[0].n,after=b.left-x;if(c&&c.limit&&used(c)+x>c.limit)return`No. That puts ${c.name} ${rs(used(c)+x-c.limit)} over this week's ${rs(c.limit)}.`;if(b.left===null)return`Yes. ${rs(c.limit-used(c)-x)} would be left for ${c.name} until Sunday.`;
+    if(after>=0)return`Yes. You'd have ${rs(after)} left today.`;
+    if(b.hand-x<0)return`No. You have ${rs(b.hand)} in hand.`;
+    return`Not from today's money: it's ${rs(-after)} over. ${b.days>1?`It would leave about ${rs(Math.floor((b.hand-x)/(b.days-1)))} a day until money usually comes.`:''}`}
+  if(/\b(how much|what).*(saved|savings|kept aside)\b/.test(s))return`${rs(pot())} kept aside so far.`;
+  if(/\b(left|remaining|safe|budget)\b/.test(s))return b.left===null?'Tell me what you have first, like "have 800".':`${rs(b.left)} today. ${lasts(b)}.`;
+  if(/pointless|useless|waste|wasting|unnecessary|cut (down|back)|not worth/.test(s)){const f=flags().slice(0,3);return f.length?f.map(x=>`${x.name} (${x.level.toLowerCase()}): ${x.why}`).join('\n'):'Nothing stands out yet. I need repeat spends, or a few marked not worth it.'}
+  const[a,z,lab]=range(s);let l=between(a,z);
+  if(/biggest|largest|most expensive/.test(s)){const m=[...l].sort((x,y)=>y.amt-x.amt)[0];return m?`${m.note||'No note'}, ${rs(m.amt)}, ${lc(m.d)}.`:`Nothing logged ${lab}.`}
+  if(c){l=l.filter(i=>i.cat===c.id);return`${rs(sum(l))} on ${c.name} ${lab}, across ${l.length} ${l.length===1?'entry':'entries'}.`}
+  const subj=s.match(/\bon ([\p{L}\p{M} ]+?)(?= (?:today|yesterday|this|last|in|so)\b|\?|$)/u);
+  if(subj&&!/^(this|last|the) /.test(subj[1])){const q=toks(subj[1]).map(stem);l=l.filter(i=>q.every(x=>toks(i.note).map(stem).includes(x)));return l.length?`${rs(sum(l))} on ${subj[1]} ${lab}, ${l.length} times.`:`No ${subj[1]} logged ${lab}.`}
+  if(!l.length)return`Nothing logged ${lab}.`;
+  const by=tot(l);return`${rs(sum(l))} ${lab}.\n`+by.slice(0,4).map(([k,v])=>`${k} ${rs(v)}`).join('\n');
+}
+const tot=l=>{const m={};l.forEach(i=>{const k=cat(i.cat)?.name||'Unsorted';m[k]=(m[k]||0)+i.amt});return Object.entries(m).sort((a,b)=>b[1]-a[1])};
+const HELP='Type what you spent, all in one go: "chai 20, auto 150, lunch 240". Add "yesterday" or "12 jan" for other days.\n\nWhen money comes in: "got 1000". To correct the total: "have 650".\n\nYou can also ask:\nhow much on food this week\ncan I spend 500\nwhat looks pointless\nwhat are my patterns\nwhat if I cut cigarettes by half\n\nSet a weekly cap: limit cigarettes 300\n\n"undo" removes the last thing you added.';
+function lastAdded(){for(let k=S.chat.length-1;k>=0;k--){const m=S.chat[k];if(m.ids){const l=m.ids.map(i=>S.items.find(x=>x.id===i)).filter(Boolean);if(l.length)return l}}return[]}
+function reply(text){
+  const t=text.trim(),s=t.toLowerCase(),last=lastAdded(),B=(text,ids)=>({who:'bot',text,ids});let m;
+  if(/^(help|\?|hi|hello|hey)[.!]?$/.test(s))return B(HELP);
+  if(/^(undo|delete( the)? last|remove( the)? last)( one| entry)?$/.test(s)){const lm=[...S.chat].reverse().find(m=>(m.ids||[]).some(i=>S.items.find(x=>x.id===i))||(m.inn||[]).some(i=>S.inn.find(x=>x.id===i)));if(lm&&lm.inn){S.inn=S.inn.filter(x=>!lm.inn.includes(x.id));S.items=S.items.filter(x=>!(lm.ids||[]).includes(x.id));return B('Removed that.')}if(!last.length)return B('Nothing to undo.');S.items=S.items.filter(i=>!last.includes(i));return B('Removed '+last.map(i=>`${i.note||'entry'} ${rs(i.amt)}`).join(', ')+'.')}
+  if(m=s.match(/^(?:change|make|fix|correct)(?: the)?(?: last| it| that)?(?: one)?(?: to)? ₹?(\d+(?:\.\d+)?)$/)){const i=last[last.length-1];if(!i)return B('Nothing to change.');i.amt=+m[1];return B('Changed.',[i.id])}
+  if(m=t.match(/^(?:new|add|create)(?: a)? category:? (.+)$/i)){return B(`${newCat(m[1]).name} is ready.`)}
+  if((m=s.match(/^(?:set )?(?:a )?(?:weekly )?limit (?:on |for |of )?(.+?)(?: to| at)? ₹?(\d+)(?: (?:a|per) week)?$/))||(m=s.match(/^(.+?) (?:weekly )?limit(?: to| at)? ₹?(\d+)(?: (?:a|per) week)?$/))){
+    const c=S.cats.find(c=>c.name.toLowerCase()===m[1]||toks(c.name).map(stem).join()===toks(m[1]).map(stem).join());if(!c)return B(`There's no category called ${m[1]}. Type "new category ${m[1]}" first.`);
+    c.limit=+m[2]||0;return B(c.limit?limitLine(c):`Limit removed from ${c.name}.`)}
+  if(/^(nothing|none|no|zero|0|no spend(s|ing)?|spent nothing|nothing today)[.!]?$/.test(s)){S.none[today()]=1;return B('Noted. Nothing spent today.')}
+  if(/^(how|what|whats|what's|when|why|if|days since|limits?$|patterns?$|where|which|can|could|should|am i|show|total|did)\b|\?$/.test(s))return B(ask(t));
+  if(m=s.match(/^(?:i )?(?:now )?have (?:only )?(?:₹|rs\.? ?)?(\d[\d,]*)(?: ?(?:rs|rupees|bucks))?(?: left| now| in hand| with me)*[.!]?$/)){S.base={amt:+m[1].replace(/,/g,''),d:today(),at:Date.now()};const b=budget();return B(`Set. ${lasts(b)}, so ${rs(b.left)} today.`)}
+  const parts=t.replace(/\d{1,3}(,\d{2,3})*,\d{3}(?!\d)/g,x=>x.replace(/,/g,'')).split(/[,;\n]|\band\b/i),inc=parts.filter(g=>isIn(g)&&amounts(pullDate(g)[0]).length);
+  if(inc.length){const xs=inc.map(g=>{const[u,d]=pullDate(g);return moneyIn(amounts(u)[0].n,d||today(),'Money in')}),rest=parts.filter(g=>!inc.includes(g)).join(', '),k=xs.reduce((a,x)=>a+x.kept,0);
+    let ids=[];parse(rest).forEach(o=>{const i={id:uid(),...o,cat:o.note?guess(o.note):null,worth:null,at:Date.now()};S.items.push(i);ids.push(i.id)});
+    const b=budget(),g=B(`${rs(xs.reduce((a,x)=>a+x.amt,0))} in.${k?` ${rs(k)} kept aside.`:''} ${lasts(b)}, so ${rs(b.left)} left today.`,ids);g.inn=xs.map(x=>x.id);return g}
+  const p=parse(t);
+  if(p.length){
+    const its=p.map(o=>({id:uid(),...o,cat:o.note?guess(o.note):null,worth:null,at:Date.now()}));S.items.push(...its);its.forEach(i=>delete S.none[i.d]);
+    const b=budget(),d=new Set(its.map(i=>i.d)),day=d.size===1&&!d.has(today())?` for ${lc([...d][0])}`:'';
+    return B(`${rs(sum(its))} added${day}.`+(b.left===null?'':` ${rs(b.left)} left today.`)+[...new Set(its.map(i=>i.cat))].map(cat).filter(c=>c&&c.limit).map(c=>' '+limitLine(c)).join('')+(its.some(i=>!i.note)?' What was it for?':''),its.map(i=>i.id))}
+  if(t.split(/\s+/).length<=4){
+    const q=last.find(i=>!i.note);if(q){q.note=clean(t)||t;q.cat=guess(q.note);return B('Got it.',[q.id])}
+    const u=last.find(i=>!i.cat),known=S.cats.find(c=>c.name.toLowerCase()===s);
+    if(u&&known){setCat(u,known.id);return B(`${u.note} goes under ${known.name}. I'll remember.`,[u.id])}
+  }
+  return B('I didn\'t find an amount in that. Try "lunch 240", or type help.');
+}
+function send(t){if(!t.trim())return;S.chat.push({who:'me',text:t.trim()});S.chat.push(reply(t));save();render()}
+
+/* ---- screens ---- */
+function sheet(...k){const d=$('#dlg');d.replaceChildren(...k);d.showModal()}
+const shut=()=>$('#dlg').close();
+const btn=(t,f,c='btn')=>el('button',{type:'button',class:c,onclick:f},t);
+function askCat(done){const n=el('input',{type:'text',placeholder:'Name','aria-label':'Category name'}),k=el('select',{},el('option',{value:''},'Want'),el('option',{value:'1'},'Need'));
+  sheet(el('h2',{},'New category'),el('label',{},'Name',n),el('label',{},'Kind',k),el('p',{class:'dim'},'Needs are left out when I look for pointless spending.'),el('div',{class:'chips',style:'margin-top:14px'},btn('Add',()=>{if(!n.value.trim())return n.focus();const c=newCat(n.value,k.value);shut();done(c);save();render()},'sel'),btn('Cancel',shut)));n.focus()}
+function edit(i){
+  const a=el('input',{type:'number',step:'any',value:i.amt}),n=el('input',{type:'text',value:i.note}),d=el('input',{type:'date',value:i.d,max:today()}),c=el('select',{},el('option',{value:''},'Unsorted'),...S.cats.map(x=>el('option',{value:x.id,selected:x.id===i.cat},x.name))),w=el('select',{},...[['','Not marked'],['1','Worth it'],['0','Not worth it']].map(([v,t])=>el('option',{value:v,selected:v===(i.worth==null?'':i.worth?'1':'0')},t)));
+  sheet(el('label',{},'Amount',a),el('label',{},'What',n),el('label',{},'Category',c),el('label',{},'Date',d),el('label',{},'Verdict',w),el('div',{class:'chips',style:'margin-top:14px'},
+    btn('Save',()=>{if(!+a.value||!d.value)return;i.amt=+a.value;i.note=n.value.trim();i.d=d.value;i.worth=w.value===''?null:w.value==='1';if(c.value&&c.value!==i.cat)setCat(i,c.value);else i.cat=c.value||null;shut();save();render()},'sel'),btn('Cancel',shut),btn('Delete',()=>{S.items=S.items.filter(x=>x!==i);shut();save();render()})))}
+function editCat(c){const n=el('input',{type:'text',value:c.name}),k=el('select',{},el('option',{value:'',selected:!c.need},'Want'),el('option',{value:'1',selected:!!c.need},'Need')),l=el('input',{type:'number',inputMode:'decimal',min:0,value:c.limit||'',placeholder:'None'});
+  sheet(el('label',{},'Name',n),el('label',{},'Kind',k),el('label',{},'Weekly limit',l),el('div',{class:'chips',style:'margin-top:14px'},btn('Save',()=>{c.name=n.value.trim()||c.name;c.need=!!k.value;c.limit=Math.max(0,+l.value||0);shut();save();render()},'sel'),btn('Cancel',shut),btn('Remove',()=>{if(!confirm(`Remove ${c.name}? Its entries become unsorted.`))return;S.cats=S.cats.filter(x=>x!==c);S.items.forEach(i=>{if(i.cat===c.id)i.cat=null});shut();save();render()})))}
+const row=i=>el('button',{class:'row',type:'button',onclick:()=>edit(i)},el('span',{},i.note||'No note',el('div',{class:'dim'},(cat(i.cat)?.name||'Unsorted')+(i.worth===false?', not worth it':''))),el('b',{},rs(i.amt)));
+function drawLog(){
+  const out=[];
+  if(!S.chat.length)out.push(el('div',{class:'bot'},HELP));
+  S.chat.forEach((m,k)=>{out.push(el('div',{class:m.who},m.text));
+    const l=(m.ids||[]).map(id=>S.items.find(i=>i.id===id)).filter(Boolean);l.forEach(i=>out.push(row(i)));
+    if(k!==S.chat.length-1)return;
+    const u=l.find(i=>i.note&&!i.cat);
+    if(u)out.push(el('div',{class:'dim'},`Where does "${u.note}" go?`),el('div',{class:'chips'},...S.cats.map(c=>btn(c.name,()=>{setCat(u,c.id);save();render()},'')),btn('+ New',()=>askCat(c=>setCat(u,c.id)),'')));
+});
+  const open=S.items.filter(i=>i.note&&!(S.chat.length&&(S.chat[S.chat.length-1].ids||[]).includes(i.id)&&!i.cat)&&i.worth==null&&want(i)&&i.d<today()&&i.d>=ago(3)).sort((a,b)=>b.amt-a.amt)[0];
+  if(open){const v=x=>()=>{open.worth=x;save();render()};out.push(el('div',{class:'bot',style:'margin-top:20px'},`${nice(open.d)}: ${open.note}, ${rs(open.amt)}. Was it worth it?`),el('div',{class:'chips'},btn('Yes',v(true),''),btn('No',v(false),'')))}
+  if(new Date().getHours()>=18&&!between(today(),today()).length&&!S.none[today()])out.push(el('div',{class:'bot',style:'margin-top:20px'},'What did you spend today?'),el('div',{class:'chips'},btn('Nothing',()=>send('nothing'),'')));
+  $('#log').replaceChildren(...out);
+}
+function drawEntries(){
+  const l=[...S.items,...S.inn.map(x=>({...x,inn:x}))].sort((a,b)=>a.d<b.d?1:a.d>b.d?-1:0),out=[];let d='';
+  for(const i of l.slice(0,400)){if(i.d!==d){d=i.d;out.push(el('h2',{},nice(d)+'  '+rs(sum(between(d,d)))))}out.push(i.inn?el('button',{class:'row',type:'button',onclick:()=>{if(confirm('Remove this money in?')){S.inn=S.inn.filter(x=>x!==i.inn);save();render()}}},el('span',{},'Money in',i.kept>0&&el('div',{class:'dim'},rs(i.kept)+' kept aside')),el('b',{},'+'+rs(i.amt))):row(i))}
+  $('#entries').replaceChildren(...(out.length?out:[el('p',{},'Nothing logged yet.')]));
+}
+function drawReview(){
+  const f=flags(),t=today(),p=period(),l=between(p[0],t),out=[el('h2',{},'Looks pointless')];
+  if(!f.length)out.push(el('p',{class:'dim'},'Nothing yet. I flag wants you buy four or more times in 30 days, and anything you mostly mark not worth it.'));
+  const cv=coverage();if(S.items.length&&cv.n>=7&&cv.k<cv.n*.7)out.push(el('p',{class:'dim'},`You logged ${cv.k} of the last ${cv.n} days, so real spending is higher than this.`));
+  f.forEach(x=>{const mark=v=>()=>{S.items.forEach(i=>{if(x.ids.includes(i.id)&&i.worth==null)i.worth=v});save();render()};
+    out.push(el('div',{class:'flag'},el('strong',{},x.name),el('div',{class:'dim'},x.level),el('p',{},x.why),x.bad+x.ok<x.ids.length&&el('div',{class:'chips'},btn('Pointless',mark(false),''),btn('Worth it',mark(true),''))))});
+  const pt=patterns();if(pt.length){out.push(el('h2',{},'Patterns'));pt.forEach(x=>out.push(el('p',{class:'flag'},x.t)))}
+  const lm=S.cats.filter(c=>c.limit);if(lm.length){out.push(el('h2',{},'This week'));lm.forEach(c=>out.push(el('p',{class:'flag'},limitLine(c))))}
+  const fc=forecast();if(fc)out.push(el('h2',{},'Will it last'),el('p',{},fc));
+  out.push(el('h2',{},'This month  '+rs(sum(l))));tot(l).forEach(([k,v])=>out.push(el('div',{class:'row'},k,el('b',{},rs(v)))));
+  $('#review').replaceChildren(...out);
+}
+function drawSetup(){
+  $('#setup').replaceChildren(el('h2',{},'Money'),el('label',{},'Keep aside each time',el('input',{type:'number',inputMode:'decimal',min:0,value:S.set.keep||'',placeholder:'0',onchange:e=>{S.set.keep=Math.max(0,+e.target.value||0);save();head()}})),
+    el('p',{class:'dim'},`${pot()?rs(pot())+' kept so far. ':''}Every time you log money in, this much is hidden from what you can spend. ${payDays().length>2?`Money usually comes every ${usualGap()} days.`:'I assume money comes weekly until I have seen it arrive three times.'}`),
+    el('h2',{},'Categories'),...S.cats.map(c=>el('button',{class:'row',type:'button',onclick:()=>editCat(c)},c.name,el('b',{class:'dim'},(c.need?'Need':'Want')+(c.limit?`, ${rs(c.limit)} a week`:'')))),el('div',{class:'chips',style:'margin-top:8px'},btn('+ New category',()=>askCat(()=>{}),'')),
+    el('h2',{},'Backup'),el('p',{class:'dim'},'Everything lives only on this phone. '+(S.backup?'Last backup: '+nice(S.backup)+'.':'No backup yet.')),
+    el('div',{class:'chips',style:'margin-top:8px'},btn('Save backup',()=>out('spend-backup-'+today()+'.json',JSON.stringify(S),'application/json',true),'sel'),btn('Restore',restore,''),btn('Export CSV',()=>out('spend-'+today()+'.csv',csv(),'text/csv'),'')));
+}
+const csv=()=>'date,item,category,amount,verdict\n'+[...S.items].sort((a,b)=>a.d<b.d?-1:1).map(i=>[i.d,i.note,cat(i.cat)?.name||'',i.amt,i.worth==null?'':i.worth?'worth it':'not worth it'].map(v=>{v=String(v);if(typeof v==='string'&&/^[=+@]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'}).join(',')).join('\n');
+async function out(name,data,type,bk){
+  const f=new File([data],name,{type});
+  try{if(navigator.canShare?.({files:[f]}))await navigator.share({files:[f]});else{const u=URL.createObjectURL(f);el('a',{href:u,download:name}).click();setTimeout(()=>URL.revokeObjectURL(u),5e3)}
+    if(bk){S.backup=today();save();render()}}catch(e){if(e.name!=='AbortError')alert('Could not save the file.')}}
+function restore(){const i=el('input',{type:'file',accept:'.json,application/json'});i.onchange=async()=>{try{const d=JSON.parse(await i.files[0].text());if(!Array.isArray(d.items)||!Array.isArray(d.cats)||!d.set)throw 0;if(!confirm(`Replace everything here with ${d.items.length} entries from the backup?`))return;S=Object.assign(fresh(),d);save();render()}catch(e){alert('That is not a Spend backup.')}};i.click()}
+function head(){
+  const b=budget(),n=b.left===null?b.spent:b.left,t=rs(n);
+  $('#cap').textContent=b.left===null?'Spent today':n<0?'Over for today':'Left today';$('#big').textContent=t;$('#big').className=(t.length>6?'long ':'')+(b.left!==null&&n<0?'neg':'');
+  const old=S.items.length>10&&(!S.backup||S.backup<ago(14));
+  $('#sub').textContent=saveFailed?'Could not save. Back up now from Setup.':(b.left===null?'Type what you have, like "have 800"':lasts(b))+(old?'. Backup is due.':'');
+}
+function render(){
+  head();({log:drawLog,entries:drawEntries,review:drawReview,setup:drawSetup})[tab]();
+  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id===tab));$('#say').classList.toggle('on',tab==='log');
+  $('nav').replaceChildren(...[['log','Chat'],['entries','Entries'],['review','Review'],['setup','Setup']].map(([k,t])=>btn(t,()=>{tab=k;render();if(k!=='log')$('main').scrollTop=0},k===tab?'on':'')));
+  if(tab==='log')$('main').scrollTop=S.chat.length?1e9:0;
+}
+$('#say').onsubmit=e=>{e.preventDefault();const m=$('#msg'),t=m.value;m.value='';send(t)};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('#dlg').open)render()});
+if(window.visualViewport){const fit=()=>{$('#app').style.height=visualViewport.height+'px';scrollTo(0,0)};visualViewport.addEventListener('resize',fit)}
+navigator.storage?.persist?.().catch(()=>{});
+if('serviceWorker'in navigator&&location.protocol==='https:'||location.hostname==='localhost')navigator.serviceWorker?.register('sw.js').catch(()=>{});
+render();
+</script></body></html>
